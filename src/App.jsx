@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
+// Local defaults; set these in Vercel as VITE_API_BASE_URL and VITE_AI_API_BASE_URL.
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
+const AI_API_BASE = (import.meta.env.VITE_AI_API_BASE_URL || "http://127.0.0.1:8001").replace(/\/$/, "");
+
 const ITEMS = [
   {
     name: "Smartphone",
@@ -244,7 +248,7 @@ useEffect(() => {
   }
 
   try {
-    const response = await fetch("http://localhost:5000/api/login", {
+    const response = await fetch(`${API_BASE}/api/login`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -309,7 +313,7 @@ useEffect(() => {
   setAuthLoading(true);
 
   try {
-    const response = await fetch("http://localhost:5000/api/register", {
+    const response = await fetch(`${API_BASE}/api/register`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -365,10 +369,11 @@ useEffect(() => {
     setCamLabel("READY TO SCAN");
   };
 
-const runScan = () => {
+
+const runScan = async () => {
   if (scanning) return;
 
-  if (!cameraActive) {
+  if (!cameraActive || !videoRef.current) {
     showToast("Start the camera before scanning.");
     return;
   }
@@ -377,41 +382,128 @@ const runScan = () => {
   setScanResult(null);
   setCamLabel("AI CLASSIFYING...");
 
-  setTimeout(async () => {
-    const result = {
-      name: selectedItem.name,
-      icon: selectedItem.icon,
-      confidence: selectedItem.confidence,
-      hazards: selectedItem.hazards,
-      tags: selectedItem.tags,
-    };
+  try {
+    // Capture the current camera frame
+    const video = videoRef.current;
+    const canvas = document.createElement("canvas");
 
-    setScanning(false);
-    setCamLabel(selectedItem.name.toUpperCase() + " DETECTED");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
 
-    // Show result immediately in the frontend
-    setScanResult(result);
+    const context = canvas.getContext("2d");
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    // Save scan to backend
-    try {
-      const response = await fetch("http://localhost:5000/api/scans", {
+    // Convert camera frame into an image file
+    const blob = await new Promise((resolve) => {
+      canvas.toBlob(resolve, "image/jpeg", 0.9);
+    });
+
+    if (!blob) {
+      throw new Error("Could not capture camera image.");
+    }
+
+    // Send image to YOLO FastAPI
+    const formData = new FormData();
+    formData.append("file", blob, "camera.jpg");
+
+    const aiResponse = await fetch(
+      `${AI_API_BASE}/predict`,
+      {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          userId: user?.id || null,
-          itemName: result.name,
-          confidence: result.confidence,
-          hazards: result.hazards,
-          tags: result.tags,
-        }),
-      });
+        body: formData,
+      }
+    );
+
+    const aiData = await aiResponse.json();
+
+    if (!aiResponse.ok) {
+      throw new Error(aiData.detail || "AI prediction failed.");
+    }
+
+    if (!aiData.detections || aiData.detections.length === 0) {
+      setCamLabel("NO OBJECT DETECTED");
+      showToast("No object detected. Try another position.");
+      return;
+    }
+
+    // Select the highest-confidence detection
+    const bestDetection = aiData.detections.reduce(
+      (best, current) =>
+        current.confidence > best.confidence ? current : best
+    );
+
+    const confidence = Number(
+      (bestDetection.confidence * 100).toFixed(2)
+    );
+
+    console.log("GreenBin AI response:", aiData);
+
+
+const result = {
+  name: bestDetection.class_name,
+  icon: "♻️",
+  confidence,
+
+  // Actual captured image
+  image: canvas.toDataURL("image/jpeg", 0.9),
+  imageWidth: canvas.width,
+  imageHeight: canvas.height,
+
+  // Actual YOLO detections and bounding boxes
+  detections: aiData.detections.map((item) => ({
+    name: item.class_name,
+    confidence: Number((item.confidence * 100).toFixed(2)),
+    bbox: item.bbox,
+  })),
+
+  components: (aiData.components || []).map((item) => ({
+    name: item.component,
+    confidence: Number((item.confidence * 100).toFixed(2)),
+  })),
+
+  hazards: Array.isArray(aiData.hazards) ? aiData.hazards : [],
+  materialInfo: aiData.material_info || {},
+
+  materialNote:
+    aiData.material_note ||
+    aiData.material_info?.disclaimer ||
+    "Chemical composition cannot be confirmed from this image.",
+
+  tags: [
+    "YOLOv8 Object Detection",
+    ...(aiData.component_model_available
+      ? ["PCB Component Model"]
+      : []),
+  ],
+};
+
+
+
+    setScanResult(result);
+    setCamLabel(result.name.toUpperCase() + " DETECTED");
+
+    // Save actual prediction in MySQL through Node backend
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/scans`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            userId: user?.id || null,
+            itemName: result.name,
+            confidence: result.confidence,
+            hazards: result.hazards,
+            tags: result.tags,
+          }),
+        }
+      );
 
       const data = await response.json();
 
       if (response.ok) {
-        // Update points shown in navbar/profile
         if (user && data.totalPoints !== null) {
           setUser((currentUser) => ({
             ...currentUser,
@@ -419,25 +511,29 @@ const runScan = () => {
           }));
         }
 
-        showToast(
-          `AI scan completed! +${data.pointsEarned} points ⚡`
-        );
-
-        console.log("Scan saved to backend:", data);
+        showToast("YOLO detection completed and scan saved! ♻️");
       } else {
-        showToast("Scan completed, but could not be saved.");
-        console.error("Backend error:", data);
+        showToast("Detection completed, but scan could not be saved.");
+        console.error("Scan save error:", data);
       }
     } catch (error) {
-      console.error("Backend connection error:", error);
-      showToast("Scan completed. Backend is unavailable.");
+      console.error("Database error:", error);
+      showToast("Detection completed, but backend is unavailable.");
     }
-  }, 1500);
+
+  } catch (error) {
+    console.error("YOLO detection error:", error);
+    setCamLabel("DETECTION FAILED");
+    showToast(error.message || "AI detection failed.");
+  } finally {
+    setScanning(false);
+  }
 };
+
 
  const schedulePickup = async () => {
   try {
-    const response = await fetch("http://localhost:5000/api/pickups", {
+    const response = await fetch(`${API_BASE}/api/pickups`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -476,7 +572,7 @@ const runScan = () => {
 
   try {
     const response = await fetch(
-      "http://localhost:5000/api/routes/optimize"
+      `${API_BASE}/api/routes/optimize`
     );
 
     const data = await response.json();
@@ -908,8 +1004,7 @@ function ScannerPage({
           <h1>AI Scanner — Edge Classification</h1>
 
           <p>
-            Edge Classification · Raspberry Pi 4 · TensorFlow Lite · SSD
-            MobileNetV2 · &lt;120ms inference
+            Live camera image analyzed by YOLO object detection and an optional PCB component model.
           </p>
         </div>
 
@@ -1013,8 +1108,7 @@ function ScannerPage({
   )}
 
   <div className="camera-data">
-    <span>MODEL: SSD-MOBILENET-V2</span>
-    <span>FPS: 30</span>
+    <span>MODEL: YOLOv8 + PCB COMPONENT MODEL</span>
   </div>
 </div>
 
@@ -1058,39 +1152,64 @@ function ScannerPage({
             <EmptyScanResult />
           )}
 
-          <div className="card xai-card">
-            <div className="section-kicker">EXPLAINABLE AI</div>
-            <h2>Why this classification?</h2>
+          
+<div className="card xai-card">
+  <div className="section-kicker">EXPLAINABLE AI</div>
+  <h2>Why this classification?</h2>
 
-            <div className="heatmap">
-                <div className="heatmap-grid">
-                  {[
-                    0, 1, 2, 3, 4, 2,
-                    1, 3, 4, 4, 2, 1,
-                    2, 4, 4, 4, 3, 1,
-                    1, 3, 4, 4, 2, 0,
-                    0, 1, 2, 3, 1, 0,
-                  ].map((heat, index) => (
-                    <div
-                      key={index}
-                      className={`heat-cell heat-${heat}`}
-                    />
-                  ))}
-                </div>
+  {scanResult ? (
+    <div className="heatmap detection-visual">
+      <div
+        className="detection-image-wrap"
+        style={{
+          aspectRatio: `${scanResult.imageWidth} / ${scanResult.imageHeight}`,
+        }}
+      >
+        <img
+          src={scanResult.image}
+          alt="Scanned electronic waste"
+          className="detection-image"
+        />
 
-                <div className="heatmap-object">
-                  {selectedItem.icon}
-                </div>
+        {scanResult.detections.map((detection, index) => {
+          if (!Array.isArray(detection.bbox)) return null;
 
-                <div className="heatmap-label">
-                  MODEL ATTENTION
-                </div>
-              </div>
-            <p className="muted-text">
-              Attention heatmap highlights the regions that contributed most
-              strongly to the model's classification.
-            </p>
-          </div>
+          const [x1, y1, x2, y2] = detection.bbox;
+
+          return (
+            <div
+              key={index}
+              className="detection-box"
+              style={{
+                left: `${(x1 / scanResult.imageWidth) * 100}%`,
+                top: `${(y1 / scanResult.imageHeight) * 100}%`,
+                width: `${((x2 - x1) / scanResult.imageWidth) * 100}%`,
+                height: `${((y2 - y1) / scanResult.imageHeight) * 100}%`,
+              }}
+            >
+              <span className="detection-label">
+                {detection.name} · {detection.confidence}%
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="heatmap-label">YOLO DETECTIONS</div>
+    </div>
+  ) : (
+    <div className="heatmap">
+      <div className="heatmap-object">📷</div>
+      <div className="heatmap-label">AWAITING SCAN</div>
+    </div>
+  )}
+
+  <p className="muted-text">
+    Bounding boxes identify the regions where YOLO detected objects.
+    Labels show the predicted class and model confidence.
+  </p>
+</div>
+
 
           <Lifecycle />
         </div>
@@ -1112,20 +1231,19 @@ function EmptyScanResult() {
   );
 }
 
+
 function ScanResult({ result }) {
+  const materialInfo = result.materialInfo || result.material_info || {};
+
   return (
     <div className="card result-card">
       <div className="result-top">
         <div>
           <div className="section-kicker">CLASSIFICATION RESULT</div>
-          <h2>
-            {result.icon} {result.name}
-          </h2>
+          <h2>{result.icon} {result.name}</h2>
         </div>
-
         <div className="confidence-number">
-          {result.confidence}
-          <span>%</span>
+          {result.confidence}<span>%</span>
         </div>
       </div>
 
@@ -1139,24 +1257,105 @@ function ScanResult({ result }) {
       </div>
 
       <div className="result-tags">
-        {result.tags.map((tag) => (
-          <span className="result-tag" key={tag}>
-            {tag}
-          </span>
+        {(result.tags || []).map((tag) => (
+          <span className="result-tag" key={tag}>{tag}</span>
         ))}
       </div>
 
-      <div className="hazard-section">
-        <div className="hazard-title">⚠ HAZARDOUS MATERIALS</div>
-
-        <div className="hazard-tags">
-          {result.hazards.map((hazard) => (
-            <span className="hazard-tag" key={hazard}>
-              {hazard}
-            </span>
-          ))}
+      {/* ELECTRONIC COMPONENTS */}
+      <section className="hazard-section" aria-label="Detected electronic components">
+        <div className="hazard-title">
+          🔬 DETECTED ELECTRONIC COMPONENTS
         </div>
-      </div>
+
+        {result.components?.length ? (
+          <div className="hazard-tags">
+            {result.components.map((item, index) => (
+              <span className="hazard-tag" key={`${item.name}-${index}`}>
+                {item.name} · {item.confidence}%
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="material-note">
+            No electronic components were confidently detected in this frame.
+            Try a clear, close-up image of the circuit board.
+          </p>
+        )}
+      </section>
+
+      {/* POTENTIAL MATERIALS */}
+      <section className="hazard-section" aria-label="Potential materials">
+        <div className="hazard-title">
+          🧪 POTENTIAL MATERIALS
+        </div>
+
+        {materialInfo.potential_materials?.length ? (
+          <div className="hazard-tags">
+            {materialInfo.potential_materials.map((item, index) => (
+              <span className="hazard-tag" key={index}>
+                {item}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="material-note">
+            No category-specific material information is available.
+          </p>
+        )}
+      </section>
+
+      {/* POTENTIAL RISKS */}
+      <section className="hazard-section" aria-label="Potential risks">
+        <div className="hazard-title">
+          ⚠ POTENTIAL HAZARDS AND RISKS
+        </div>
+
+        {(
+          materialInfo.potential_risks ||
+          result.hazards ||
+          []
+        ).length ? (
+          <ul>
+            {(materialInfo.potential_risks || result.hazards).map((item, index) => (
+              <li key={index}>
+                {typeof item === "string"
+                  ? item
+                  : `${item.name} (${item.status || "potential"})`}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="material-note">
+            No category-specific risk information is available.
+          </p>
+        )}
+      </section>
+
+      {/* DISPOSAL GUIDANCE */}
+      <section className="hazard-section" aria-label="Safe disposal">
+        <div className="hazard-title">
+          ♻️ SAFE DISPOSAL GUIDANCE
+        </div>
+
+        {materialInfo.disposal_guidance?.length ? (
+          <ul>
+            {materialInfo.disposal_guidance.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="material-note">
+            Handle unknown e-waste carefully and use an authorized recycler.
+          </p>
+        )}
+      </section>
+
+      <p className="material-note">
+        {materialInfo.disclaimer ||
+          result.materialNote ||
+          "These are general material and safety details, not chemical test results. Image detection cannot confirm the actual chemical composition of an object."}
+      </p>
     </div>
   );
 }

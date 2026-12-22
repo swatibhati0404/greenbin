@@ -4495,3 +4495,46 @@ body {
 .auth-field input {
   box-sizing: border-box;
 }
+
+/* YOLO DETECTION VISUALIZATION */
+
+.heatmap.detection-visual {
+  height: auto;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  background: #070c09;
+}
+
+.detection-image-wrap {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.detection-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.detection-box {
+  position: absolute;
+  border: 2px solid #3df598;
+  background: rgba(61, 245, 152, 0.08);
+  box-shadow: 0 0 12px rgba(61, 245, 152, 0.35);
+}
+
+.detection-label {
+  position: absolute;
+  left: -2px;
+  top: -23px;
+  padding: 4px 6px;
+  background: #3df598;
+  color: #07110b;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  border-radius: 3px;
+}

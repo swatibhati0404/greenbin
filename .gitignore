@@ -22,3 +22,17 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+node_modules/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+runs/
+dist/
+ai_services/test_*.jpg
+ai_services/test_*.jpeg
+ai_services/test_*.png
+/yolov8n.pt
