@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 // Local defaults; set these in Vercel as VITE_API_BASE_URL and VITE_AI_API_BASE_URL.
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
-const AI_API_BASE = (import.meta.env.VITE_AI_API_BASE_URL || "http://127.0.0.1:8001").replace(/\/$/, "");
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://backend-production-0765f38a.up.railway.app").replace(/\/$/, "");
+const AI_API_BASE = (import.meta.env.VITE_AI_API_BASE_URL || "https://greenbin-production-4965f5b5.up.railway.app").replace(/\/$/, "");
 
 const ITEMS = [
   {
